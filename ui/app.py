@@ -231,67 +231,22 @@ def main() -> None:
     tabs = st.tabs(["Evaluate Loan", "About", "Help"])
 
     with tabs[0]:
-        st.header("Loan Evaluation Form")
+        st.header("New Loan Application Entry")
+        st.markdown("Enter details for a new loan application. A new applicant record will be created automatically.")
 
-        # Load applicants from API
-        applicants = get_applicants_from_api()
-        if not applicants:
-            st.error("Could not load applicants from database. Please ensure the API is running at http://localhost:8000")
-            st.stop()
-
-        # Create list of applicant IDs for dropdown
-        applicant_ids = [str(app['id']) for app in applicants]
-
-        # Initialize session state for caching applicant data
-        if 'current_applicant_id' not in st.session_state:
-            st.session_state.current_applicant_id = None
-            st.session_state.cached_applicant_data = None
-
-        # Select Applicant dropdown OUTSIDE form (prevents rerun on field changes)
-        selected_applicant_id = st.selectbox(
-            "Select Applicant ID",
-            options=applicant_ids,
-            help="Choose an applicant from the database (1000 available)",
-            key="applicant_selector_main",
-        )
-        applicant_id = int(selected_applicant_id)
-
-        # Only fetch applicant data if it's a new selection
-        if applicant_id != st.session_state.current_applicant_id:
-            st.session_state.current_applicant_id = applicant_id
-            st.session_state.cached_applicant_data = get_applicant_details_from_api(applicant_id)
-
-        # Use cached data
-        applicant_data = st.session_state.cached_applicant_data
-
-        if applicant_data:
-            age = applicant_data.get('age', 35)
-            income = applicant_data.get('income', 150000.0)
-            employment_type = applicant_data.get('employment', 'employed')
-            credit_score = applicant_data.get('credit_score', 720)
-            location = f"{applicant_data.get('city', 'New York')}, {applicant_data.get('state', 'NY')}"
-            api_liabilities = applicant_data.get('liabilities', [])
-            default_loan = (income / 12) * 2
-        else:
-            age = 35
-            income = 150000.0
-            employment_type = 'employed'
-            credit_score = 720
-            location = "New York, NY"
-            api_liabilities = []
-            default_loan = 40000.0
+        # Initialize session state for form fields
+        if 'form_age' not in st.session_state:
+            st.session_state.form_age = 35
+            st.session_state.form_income = 75000.0
+            st.session_state.form_employment = 'employed'
+            st.session_state.form_credit = 650
+            st.session_state.form_loan = 30000.0
+            st.session_state.form_tenure = 60
+            st.session_state.form_location = "New York, NY"
+            st.session_state.created_applicant_id = None
+            st.session_state.last_result = None
 
         st.markdown("---")
-
-        # Initialize form values in session state only on applicant change
-        if st.session_state.current_applicant_id != applicant_id:
-            st.session_state.form_age = age
-            st.session_state.form_income = income
-            st.session_state.form_employment = employment_type
-            st.session_state.form_credit = credit_score
-            st.session_state.form_loan = default_loan
-            st.session_state.form_tenure = 60
-            st.session_state.form_location = location
 
         with st.form("loan_form", clear_on_submit=False):
             col1, col2, col3 = st.columns(3)
@@ -301,39 +256,43 @@ def main() -> None:
                     "Age",
                     min_value=18,
                     max_value=100,
-                    value=st.session_state.get('form_age', age),
+                    value=st.session_state.get('form_age', 35),
                     help="Applicant age (18-100)",
+                    key="age_input",
                 )
                 income_display = st.number_input(
                     "Annual Income ($)",
                     min_value=1000.0,
-                    value=st.session_state.get('form_income', income),
+                    value=st.session_state.get('form_income', 75000.0),
                     step=1000.0,
                     help="Annual income in USD",
+                    key="income_input",
                 )
 
             with col2:
                 employment_type_display = st.selectbox(
                     "Employment Type",
                     options=["employed", "self_employed", "unemployed", "retired"],
-                    index=["employed", "self_employed", "unemployed", "retired"].index(st.session_state.get('form_employment', employment_type)) if st.session_state.get('form_employment', employment_type) in ["employed", "self_employed", "unemployed", "retired"] else 0,
+                    index=["employed", "self_employed", "unemployed", "retired"].index(st.session_state.get('form_employment', 'employed')),
                     help="Type of employment",
+                    key="employment_input",
                 )
-                # Credit Score input - persists user changes
                 credit_score_display = st.number_input(
                     "Credit Score",
                     min_value=300,
                     max_value=850,
-                    value=st.session_state.get('form_credit', credit_score),
-                    help="Credit score (300-850) - CHANGE THIS TO SEE DIFFERENT DECISIONS",
+                    value=st.session_state.get('form_credit', 650),
+                    help="Credit score (300-850)",
+                    key="credit_input",
                 )
 
                 loan_amount = st.number_input(
                     "Loan Amount ($)",
                     min_value=100.0,
-                    value=st.session_state.get('form_loan', default_loan),
+                    value=st.session_state.get('form_loan', 30000.0),
                     step=1000.0,
                     help="Requested loan amount in USD",
+                    key="loan_input",
                 )
 
             with col3:
@@ -343,31 +302,23 @@ def main() -> None:
                     max_value=600,
                     value=st.session_state.get('form_tenure', 60),
                     help="Loan tenure in months (1-600)",
+                    key="tenure_input",
                 )
                 location_display = st.text_input(
-                    "Location",
-                    value=st.session_state.get('form_location', location),
+                    "Location (City, State)",
+                    value=st.session_state.get('form_location', "New York, NY"),
                     help="Applicant's location",
+                    key="location_input",
                 )
 
             st.markdown("---")
-            st.subheader("Existing Liabilities")
+            st.subheader("Existing Liabilities (Optional)")
 
-            liabilities_list = []
-            if api_liabilities:
-                for liability in api_liabilities:
-                    liabilities_list.append({
-                        "Type": liability.get('type', 'credit_card'),
-                        "Balance": liability.get('balance', 5000.0),
-                        "Monthly Payment": liability.get('monthly_payment', 250.0),
-                    })
-
-            if not liabilities_list:
-                liabilities_list = [{
-                    "Type": "credit_card",
-                    "Balance": 0.0,
-                    "Monthly Payment": 0.0,
-                }]
+            liabilities_list = [{
+                "Type": "credit_card",
+                "Balance": 0.0,
+                "Monthly Payment": 0.0,
+            }]
 
             liabilities_data = st.data_editor(
                 data=pd.DataFrame(liabilities_list),
@@ -382,22 +333,32 @@ def main() -> None:
 
             with col1:
                 submit_button = st.form_submit_button(
-                    "🔍 Evaluate Loan",
+                    "🔍 Create & Evaluate",
                     use_container_width=True,
                 )
 
             with col2:
                 reset_button = st.form_submit_button(
-                    "🔄 Reset",
+                    "🔄 Clear Form",
                     use_container_width=True,
                 )
 
+        if reset_button:
+            st.session_state.form_age = 35
+            st.session_state.form_income = 75000.0
+            st.session_state.form_employment = 'employed'
+            st.session_state.form_credit = 650
+            st.session_state.form_loan = 30000.0
+            st.session_state.form_tenure = 60
+            st.session_state.form_location = "New York, NY"
+            st.rerun()
+
         if submit_button:
-            with st.spinner("Evaluating loan application..."):
+            with st.spinner("Creating applicant and evaluating application..."):
                 liabilities = build_liabilities_list(liabilities_data)
 
-                payload = {
-                    "applicant_id": int(applicant_id),
+                # Step 1: Create new applicant
+                create_payload = {
                     "age": int(age_display),
                     "income": float(income_display),
                     "employment_type": employment_type_display,
@@ -408,20 +369,55 @@ def main() -> None:
                     "location": location_display,
                 }
 
-                result = call_loan_evaluation_api(payload)
+                try:
+                    response = requests.post(
+                        f"{API_BASE_URL}/applicants/create",
+                        json=create_payload,
+                        timeout=30,
+                    )
 
-                if result:
-                    st.success("✅ Loan evaluation completed successfully!")
+                    if response.status_code != 200:
+                        st.error(f"Failed to create applicant: {response.status_code} - {response.text}")
+                    else:
+                        create_result = response.json()
+                        new_applicant_id = create_result.get("applicant_id")
 
-                    display_decision_result(result)
+                        if not new_applicant_id:
+                            st.error("Failed to get applicant ID from creation response")
+                        else:
+                            # Step 2: Evaluate the newly created applicant
+                            eval_payload = {
+                                "applicant_id": new_applicant_id,
+                                "age": int(age_display),
+                                "income": float(income_display),
+                                "employment_type": employment_type_display,
+                                "credit_score": int(credit_score_display),
+                                "loan_amount": float(loan_amount),
+                                "tenure_months": int(tenure_months),
+                                "existing_liabilities": liabilities,
+                                "location": location_display,
+                            }
 
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        display_profile_analysis(result)
-                    with col2:
-                        display_financial_risk(result)
+                            result = call_loan_evaluation_api(eval_payload)
 
-                    display_compliance(result)
+                            if result:
+                                st.session_state.created_applicant_id = new_applicant_id
+                                st.session_state.last_result = result
+
+                                st.success(f"✅ New Application Created, Applicant ID: {new_applicant_id}")
+
+                                display_decision_result(result)
+
+                                col1, col2 = st.columns(2)
+                                with col1:
+                                    display_profile_analysis(result)
+                                with col2:
+                                    display_financial_risk(result)
+
+                                display_compliance(result)
+
+                except requests.exceptions.RequestException as e:
+                    st.error(f"Error: {str(e)}")
 
     with tabs[1]:
         st.header("About This System")

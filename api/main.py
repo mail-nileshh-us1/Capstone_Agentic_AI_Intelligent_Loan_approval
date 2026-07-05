@@ -2,17 +2,17 @@ import logging
 import os
 import sys
 from datetime import datetime
-from typing import Dict, Optional
+from typing import Dict, Optional, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fastapi import FastAPI, HTTPException, status, Depends, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
+from pydantic import ValidationError, Field
 
 from database.db import init_db, shutdown_db, get_db
-from schemas.loan_request import LoanRequest, LoanRequestResponse
+from schemas.loan_request import LoanRequest, LoanRequestResponse, NewApplicantRequest
 from orchestrator.loan_graph import create_orchestrator
 from services.claude_service import generate_explanation
 from utils.exceptions import (
@@ -397,6 +397,124 @@ async def get_applicant_details(applicant_id: int) -> Dict:
         raise LoanApprovalException(
             message=f"Failed to fetch applicant details: {str(e)}",
             error_code="APPLICANT_DETAIL_ERROR",
+        )
+
+
+@app.post("/applicants/create", tags=["Applicants"])
+async def create_new_applicant(request: NewApplicantRequest) -> Dict:
+    """
+    Create a new applicant with auto-generated ID.
+
+    Returns:
+        New applicant record with generated ID
+    """
+    try:
+        from datetime import datetime
+        from models.applicant import Applicant
+        from models.credit_history import CreditHistory
+        from models.liabilities import Liability
+        from models.loan_application import LoanApplication
+
+        db_manager = init_db()
+        db = db_manager.get_session()
+
+        # Find next available applicant ID
+        max_id = db.query(Applicant).count()
+        new_applicant_id = max_id + 1
+
+        # Calculate DOB from age
+        today = datetime.now().date()
+        dob = today.replace(year=today.year - request.age)
+
+        # Parse location (format: "City, State")
+        location_parts = request.location.split(',')
+        city = location_parts[0].strip() if len(location_parts) > 0 else "Unknown"
+        state = location_parts[1].strip() if len(location_parts) > 1 else "XX"
+
+        # Create Applicant record
+        new_applicant = Applicant(
+            first_name="Applicant",
+            last_name=f"ID{new_applicant_id}",
+            email=f"applicant{new_applicant_id}@loansystem.com",
+            phone=f"555-{new_applicant_id:06d}",
+            date_of_birth=dob,
+            street_address="N/A",
+            city=city,
+            state=state,
+            zip_code="00000",
+            country="USA",
+            annual_income=request.income,
+            employment_status=request.employment_type,
+            employer_name="Self",
+            job_title="Applicant",
+            created_by="system",
+            updated_by="system"
+        )
+        db.add(new_applicant)
+        db.flush()
+
+        # Create CreditHistory record
+        credit_history = CreditHistory(
+            applicant_id=new_applicant.applicant_id,
+            credit_score=request.credit_score,
+            report_date=today,
+            accounts_count=0,
+            inquiry_count=0,
+            delinquency_status="None",
+            created_by="system",
+            updated_by="system"
+        )
+        db.add(credit_history)
+
+        # Create LoanApplication record
+        loan_app = LoanApplication(
+            applicant_id=new_applicant.applicant_id,
+            loan_amount=request.loan_amount,
+            loan_term_months=request.tenure_months,
+            loan_type="personal",
+            status="submitted",
+            application_date=today,
+            created_by="system",
+            updated_by="system"
+        )
+        db.add(loan_app)
+
+        # Create Liabilities if provided
+        for liability in request.existing_liabilities:
+            new_liability = Liability(
+                applicant_id=new_applicant.applicant_id,
+                liability_type=liability.get('type', 'other'),
+                current_balance=liability.get('balance', 0),
+                monthly_payment=liability.get('monthly_payment', 0),
+                created_by="system",
+                updated_by="system"
+            )
+            db.add(new_liability)
+
+        db.commit()
+
+        logger.info(f"Created new applicant: ID={new_applicant.applicant_id}")
+
+        result = {
+            "applicant_id": new_applicant.applicant_id,
+            "name": f"Applicant ID{new_applicant_id}",
+            "income": float(new_applicant.annual_income),
+            "employment": new_applicant.employment_status,
+            "credit_score": request.credit_score,
+            "city": city,
+            "state": state,
+            "message": f"✅ New applicant created with ID: {new_applicant.applicant_id}"
+        }
+
+        db.close()
+        return result
+
+    except Exception as e:
+        logger.error(f"Error creating applicant: {str(e)}", exc_info=True)
+        raise LoanApprovalException(
+            message=f"Failed to create applicant: {str(e)}",
+            error_code="APPLICANT_CREATE_ERROR",
+            status_code=500
         )
 
 
